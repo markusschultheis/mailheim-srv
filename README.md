@@ -2,6 +2,8 @@
 
 # Mailheim
 
+![Die Übersicht der Weboberfläche: alle Dienste laufen (SMTP, Versand, IMAP, Weboberfläche)](static/uebersicht.png)
+
 **Deine Mail. Dein Zuhause.**
 
 **Deutsch** | [English](README.en.md)
