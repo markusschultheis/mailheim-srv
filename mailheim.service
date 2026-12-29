@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+[Unit]
+Description=mailheim Mailserver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mailheim
+Group=mailheim
+# systemd legt /var/lib/mailheim beim Start selbst an, übergibt es dem Nutzer mailheim
+# (Rechte 0700) und nimmt es vom Schreibschutz durch ProtectSystem=strict aus.
+# Beim ersten Start fehlt mailheim.json; mailheim legt sie dort mit Voreinstellungen an,
+# die Daten kommen nach /var/lib/mailheim/data. Die Einrichtung folgt im Browser.
+StateDirectory=mailheim
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/mailheim
+ExecStart=/usr/local/bin/mailheim -c /var/lib/mailheim/mailheim.json serve
+Restart=on-failure
+RestartSec=5
+
+# Härtung: nur das Recht, Ports unter 1024 zu öffnen, sonst nichts.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+ProtectClock=yes
+ProtectKernelLogs=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+# Sicherheitsnetz gegen Speichererschöpfung: mailheim selbst begrenzt gleichzeitige
+# Übertragungen; wird die Grenze trotzdem erreicht, startet systemd den Dienst neu.
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

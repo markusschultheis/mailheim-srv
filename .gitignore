@@ -1,0 +1,11 @@
+# Programme
+/mailheim
+/mailheim-linux-*
+*.test
+# Betriebs- und Testdaten: enthalten Zugangsdaten, Schlüssel und Mails
+mailheim.json
+/data/
+*.pem
+*.log
+/shots/
+__pycache__/
