@@ -2,6 +2,8 @@
 
 # Mailheim
 
+![Overview WebUI: all services running (SMTP, Sending, IMAP, WebUI)](static/uebersicht.png)
+
 **Your mail. Your home.**
 
 [Deutsch](README.md) | **English**
