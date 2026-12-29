@@ -108,6 +108,8 @@ type mockAuthz struct {
 	result     string // nach dem Anstoßen feststehendes Ergebnis
 	pollsLeft  int
 	acct       *mockAccount
+	via        string         // Verfahren, mit dem geprüft wurde
+	problem    map[string]any // Fehler der Prüfung
 }
 
 type mockOrder struct {
@@ -144,6 +146,8 @@ type mockCA struct {
 	retryAfter     string // Retry-After-Header an "processing"-Antworten
 	wrongKey       bool   // Zertifikat für fremden Schlüssel ausstellen
 	dropSAN        bool   // einen Namen im Zertifikat weglassen
+	alpnAddr       string // hierhin zeigt "Port 443 der Domäne"; leer = Prüfung nicht angeboten
+	authzValid     bool   // Autorisierungen sind schon gültig (Wiederverwendung)
 
 	// Zähler
 	posts, badNonceSent, acctCreated, acctExisting int
@@ -431,6 +435,9 @@ func (ca *mockCA) hNewOrder(w http.ResponseWriter, r *http.Request) {
 		az := &mockAuthz{id: ca.newID(), domain: strings.TrimPrefix(id.Value, "*."),
 			wildcard: strings.HasPrefix(id.Value, "*."), status: "pending", chalStatus: "pending",
 			token: base64.RawURLEncoding.EncodeToString([]byte(randHex(16))), acct: acct}
+		if ca.authzValid {
+			az.status, az.chalStatus = "valid", "valid"
+		}
 		ca.authzs[az.id] = az
 		o.authzs = append(o.authzs, az)
 	}
@@ -491,13 +498,20 @@ func (ca *mockCA) hAuthz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	dns := map[string]any{"type": "dns-01", "url": ca.url("/chal/" + az.id), "token": az.token, "status": az.chalStatus}
-	if az.chalStatus == "invalid" {
+	if az.chalStatus == "invalid" && az.via != "alpn" {
 		dns["error"] = map[string]any{"type": "urn:ietf:params:acme:error:unauthorized",
 			"detail": "No TXT record found at _acme-challenge." + az.domain, "status": 403}
 	}
 	chals := []map[string]any{dns}
 	if !az.wildcard { // http-01 zuerst, damit der Client wirklich nach dem Typ auswählt
 		chals = []map[string]any{{"type": "http-01", "url": ca.url("/chal/http-" + az.id), "token": az.token, "status": "pending"}, dns}
+	}
+	if ca.alpnAddr != "" && !az.wildcard {
+		alpn := map[string]any{"type": "tls-alpn-01", "url": ca.url("/chal/alpn-" + az.id), "token": az.token, "status": az.chalStatus}
+		if az.chalStatus == "invalid" && az.via == "alpn" {
+			alpn["error"] = az.problem
+		}
+		chals = append(chals, alpn)
 	}
 	ca.reply(w, http.StatusOK, map[string]any{"status": az.status, "wildcard": az.wildcard,
 		"identifier": map[string]string{"type": "dns", "value": az.domain}, "challenges": chals})
@@ -512,10 +526,18 @@ func (ca *mockCA) hChal(w http.ResponseWriter, r *http.Request) {
 		ca.reject(w, "malformed", "Challenge-Antwort muss {} sein, war %q", payload)
 		return
 	}
-	az := ca.authzs[r.PathValue("id")]
+	id, alpn := strings.CutPrefix(r.PathValue("id"), "alpn-")
+	az := ca.authzs[id]
 	if az == nil || az.acct != acct {
 		ca.reject(w, "unauthorized", "fremde/unbekannte Challenge %q", r.PathValue("id"))
 		return
+	}
+	if az.result == "" && alpn {
+		az.via, az.result = "alpn", "valid"
+		if az.problem = ca.validateALPN(az.domain, sha256.Sum256([]byte(az.token+"."+acct.thumb))); az.problem != nil {
+			az.result = "invalid"
+		}
+		az.pollsLeft, az.chalStatus = ca.authzPolls, "processing"
 	}
 	if az.result == "" {
 		// Die "CA" schaut jetzt im DNS nach, genau wie Let's Encrypt.

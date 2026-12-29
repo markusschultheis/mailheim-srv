@@ -56,7 +56,7 @@ eine Frist ist nicht zugesagt.
 | Erneute Passwortabfrage | Das eigene Passwort des handelnden Verwalters verlangen: das Speichern von Zertifikats-, Versand- und Servereinstellungen, der Neustart, das Vergeben oder Entziehen der Verwalterrolle, das Setzen des Passworts eines anderen Kontos und das Entfernen eines Kontos. Fehlversuche werden protokolliert und zählen für die IP-Sperre. Eine übernommene Sitzung allein genügt für diese Aktionen nicht – insbesondere lässt sich damit kein zweiter Verwalter schaffen. **Ohne** erneute Passwortabfrage bleibt mit einer Verwalter-Sitzung möglich: gewöhnliche Nutzer anlegen (sie erhalten keine Rechte), Namen und Push-Einstellungen von Nutzern ändern, Aliase und Domänen anlegen und entfernen (damit lässt sich Mail umleiten), DKIM-Schlüssel erzeugen, die Warteschlange bearbeiten, eine Zertifikatsanforderung oder den INWX-Test anstoßen und das Protokoll lesen. |
 | Geheimnisse | Smarthost-Passwort, INWX-Passwort und TOTP-Geheimnis sind in der Oberfläche nur schreibbar: sie werden nie in eine Seite ausgegeben, ein leeres Feld behält den gespeicherten Wert. Fehlermeldungen und das Protokoll der Zertifikatsanforderung werden vor der Anzeige von diesen Werten bereinigt. |
 | Konfiguration | Die laufende Konfiguration wird nie verändert. Jede Änderung entsteht an einer Kopie, wird vollständig geprüft, atomar mit Rechten 0600 gespeichert und erst nach einem Neustart wirksam. Ein Schutz gegen versehentliches Aussperren greift in genau drei Fällen und lässt sich mit ausdrücklicher Bestätigung übergehen: die Weboberfläche würde abgeschaltet, die eigene Adresse stünde nicht mehr in `admin_allow`, oder `listen_admin` nennt eine andere Adresse als die, über die der Verwalter gerade verbunden ist. Er erkennt nicht, ob der neue Port von einer Firewall gesperrt ist oder ob der Verwalter die neue Adresse erreichen kann. Zertifikatsdateien werden nur gelesen, wenn es gewöhnliche Dateien bis 1 MiB sind; diese Prüfung hält die übrige Oberfläche nicht auf. |
-| Neustart | Nur per Formular mit CSRF-Token und Passwort, und nicht, solange eine Zertifikatsanforderung läuft (sonst blieben TXT-Einträge bei INWX stehen). Das Programm startet sich selbst mit denselben Argumenten neu (`execve`), ohne Shell und ohne zusätzliche Rechte; alle Sitzungen gehen dabei verloren. |
+| Neustart | Nur per Formular mit CSRF-Token und Passwort, und nicht, solange eine Zertifikatsanforderung läuft (sonst bräche die Prüfung ab, und TXT-Einträge bei INWX blieben stehen). Das Programm startet sich selbst mit denselben Argumenten neu (`execve`), ohne Shell und ohne zusätzliche Rechte; alle Sitzungen gehen dabei verloren. |
 | XSS / Injection (A03) | Kein JavaScript. Alle Ausgaben laufen durch `html/template`; Content-Security-Policy `default-src 'none'` erlaubt nur das eigene Stylesheet. Passwort-Hashes und Push-Token werden nie an den Browser gesendet. Die Protokollseite gibt Zeilen als reinen Text aus. Die Zertifikats- und die Neustart-Seite laden sich über `<meta http-equiv="refresh">` neu, ebenfalls ohne Skript. |
 | Weitere Header | `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `Cache-Control: no-store`, HSTS. |
 | Protokoll (A09) | Jede Änderung wird mit Verwalter und IP-Adresse protokolliert, ebenso abgewiesene Zugriffe, fehlgeschlagene CSRF-Prüfungen und Passwortbestätigungen, Zugriffe aus nicht zugelassenen Netzen (gedrosselt) und Versuche mit falschem Einrichtungscode. Geheimnisse erscheinen nicht in den Zeilen. Die letzten 500 Zeilen sind für Verwalter in der Oberfläche einsehbar. |
@@ -70,16 +70,18 @@ Port-Forwarding für 8443; von unterwegs per VPN).
 einem Proxy wäre das für alle Besucher die Adresse des Proxys – die Netzbegrenzung wäre
 wirkungslos, und zehn Fehlversuche irgendeines Besuchers sperrten alle aus.
 
-## Zertifikate (Let's Encrypt über INWX)
+## Zertifikate (Let's Encrypt)
 
 | Thema | Maßnahme |
 |---|---|
 | Ablauf | Die Anforderung läuft im Hintergrund, nie innerhalb einer Web-Anfrage, und immer nur einmal gleichzeitig. Verlängerung automatisch bei weniger als 30 Tagen Restlaufzeit (Prüfung zweimal täglich). Maßgeblich ist das Zertifikat, das in Gebrauch ist: ein vorhandenes Produktivzertifikat wird in der Produktivumgebung verlängert, auch wenn in den Einstellungen der Testmodus angekreuzt ist. |
+| Prüfung über Port 443 (TLS-ALPN-01, RFC 8737) | Ein eigener kleiner Server (`alpn.go`) öffnet Port 443 erst, wenn alle Antworten bereitliegen, und schließt ihn, sobald alle Namen geprüft sind – auch bei Fehler, Abbruch und Zeitüberschreitung, spätestens nach 10 Minuten. Er antwortet nur auf eine TLS-Anfrage, die ausschließlich das Protokoll `acme-tls/1` und genau einen gerade zu prüfenden Namen nennt; alles andere endet ohne Zertifikat, Text oder Weiterleitung. Nutzdaten werden nie gelesen oder gesendet. Eine Verbindung darf höchstens 5 Sekunden dauern, höchstens 512 sind gleichzeitig offen; darüber weicht die älteste, damit stille Verbindungen die Prüfung nicht aussperren. Die Antwort ist an den eigenen Kontoschlüssel gebunden und nützt Fremden nichts. |
+| Eigener Dienst auf Port 443 | Lauscht die Weboberfläche selbst auf dieser Adresse, beantwortet sie die Prüfung mit (nur während einer laufenden Anforderung); ihre übrigen Verbindungen und die Zugangsprüfung bleiben unberührt. Sie ist dann aber durch die Portweiterleitung aus dem Internet ansprechbar, geschützt nur durch `admin_allow` und die Anmeldung, und ihr selbstsigniertes Zertifikat nennt interne Adressen des Rechners. Die Oberfläche warnt davor; empfohlen ist ein anderer Port. |
 | INWX-Anmeldung | Je Lauf (und je Verbindungstest) genau eine Anmeldung bei INWX, die am Ende auf jedem Weg wieder abgemeldet wird; bei Zwei-Faktor-Konten wird so nur eine TAN verbraucht. Meldet INWX mitten im Lauf eine abgelaufene Sitzung, wird einmal neu angemeldet. |
 | DNS-Verteilung | Vor der Prüfung durch Let's Encrypt fragt der Server die Nameserver der Zone direkt (höchstens etwa 3 Minuten). Ein von hier nicht erreichbarer Nameserver hält nicht auf, solange ein anderer den Eintrag bestätigt und keiner ohne ihn antwortet. Lässt sich die Verteilung gar nicht bestätigen (DNS im lokalen Netz umgeleitet oder gesperrt), steht eine Warnung im Protokoll des Laufs, der Server wartet 30 Sekunden und fährt fort; über das Zertifikat entscheidet die Prüfung der Zertifizierungsstelle. |
 | Ablage | Schlüssel und Zertifikat unter `data/tls/` mit Rechten 0600 (Verzeichnis 0700), atomar geschrieben, erst der Schlüssel, dann das Zertifikat. Ein erhaltenes Zertifikat wird nur gespeichert, wenn es zum Schlüssel passt, alle bestellten Namen abdeckt und gültig ist; eine ungewöhnlich geordnete Kette führt nur zu einer Warnung. Endet der Prozess zwischen dem Schreiben von Schlüssel und Zertifikat, passen beide nicht zusammen: ein solches Paar wird nie ausgeliefert und bei der nächsten Prüfung (eine Minute nach dem Start, dann zweimal täglich) durch eine neue Ausstellung ersetzt. |
 | Trennung | Testzertifikate (Staging) liegen in eigenen Dateien und haben ein eigenes Konto bei Let's Encrypt. Die Maildienste erhalten ausschließlich das Zertifikat der gewählten Betriebsart, nie ein Testzertifikat oder das selbstsignierte, und auch dieses nur, wenn es die oben beschriebene Prüfung gegen die Vertrauensanker des Systems besteht. Ein im Betrieb abgelaufenes Zertifikat wird Mailprogrammen nicht weiter ausgeliefert (der Verbindungsaufbau scheitert). |
-| Zugangsdaten | Die INWX-Zugangsdaten stehen im Klartext in `mailheim.json` (0600). Das ist für die unbeaufsichtigte Verlängerung nötig. |
+| Zugangsdaten | Die INWX-Zugangsdaten stehen im Klartext in `mailheim.json` (0600). Das ist für die unbeaufsichtigte Verlängerung nötig. Die Prüfung über Port 443 braucht keine Zugangsdaten. |
 
 ## Anmeldeschutz (alle Dienste)
 
@@ -180,9 +182,12 @@ ignoriert, angemeldet wird stets der geprüfte Nutzer.
 Stand: Dezember 2026. Alle Prüfungen lassen sich mit `go test -race ./...` und den Skripten
 in `test/` wiederholen.
 
-- `go test -race ./...`: 108 Tests und 1 Fuzz-Ziel (nur mit den Startwerten), alle bestanden, kein Befund des Race-Detectors. Darin:
+- `go test -race ./...`: 128 Tests und 1 Fuzz-Ziel (nur mit den Startwerten), alle bestanden, kein Befund des Race-Detectors. Darin:
   ACME-Client gegen eine nachgebaute Zertifizierungsstelle, INWX-Anbindung gegen eine
   nachgebaute Schnittstelle (auch beide zusammen und über die Zertifikatsverwaltung),
+  Prüfung über Port 443 (`alpn_test.go`: Ausstellung und Verlängerung ohne INWX, mehrere
+  Namen, belegter und nicht erreichbarer Port, Abbruch, Zeitlimit, viele stille
+  Verbindungen, Mitnutzung der Weboberfläche, unveränderte INWX-Einrichtungen),
   Zertifikatsprüfung für die Maildienste, TLS-Vorgaben (schwache Parameter werden
   abgelehnt), alle Routen der Weboberfläche gegen ihre Schutzhüllen (Sitzung, Rolle,
   CSRF, Herkunft, Netz), Ersteinrichtung, Geheimnisse in Seiten und Protokoll,
@@ -192,7 +197,7 @@ in `test/` wiederholen.
   Ablehnungsfälle; die DKIM-Signatur wird darin mit dkimpy gegengeprüft
 - `test/fuzz.py`: 4 000 fehlerhafte IMAP-Kommandos und 300 fehlerhafte SMTP-Sitzungen ohne
   Absturz, danach Anmeldesperre nach zehn Fehlversuchen
-- Weboberfläche (`test/web.py`, 266 Prüfungen gegen den Race-Build, alle bestanden): Anmeldung,
+- Weboberfläche (`test/web.py`, 271 Prüfungen gegen den Race-Build, alle bestanden): Anmeldung,
   CSRF, Rechte je Rolle auf allen Seiten und Aktionen, Maskierung von Eingaben, Sitzungsende;
   jedes Einstellungsformular mit ungültigen Eingaben (Datei bleibt unverändert), erneuter
   Passwortabfrage und gültigem Speichern (Rechte 0600, Neustart-Hinweis); erneute
@@ -212,9 +217,11 @@ In den Python-Tests gilt das selbstsignierte Testzertifikat nur deshalb als
 vertrauenswürdig, weil der Server dort mit `SSL_CERT_FILE` auf genau diese Datei gestartet
 wird.
 
-Für diese Fassung im Dezember 2026 wiederholt: die Go-Tests, `test/e2e.py`, `test/web.py`,
-`test/fuzz.py` und `test/mailheim-pentest.py` (gegen einen lokalen Testserver, ohne den
-Smuggling-Teil; dieses Skript lief vor den Korrekturen D1 bis D8, die übrigen danach). `test/shots.py` wurde nicht wiederholt, weil in der Prüfumgebung kein
+Für diese Fassung im Dezember 2026 wiederholt: die Go-Tests, `test/web.py` und
+`test/fuzz.py`. `test/e2e.py` und `test/mailheim-pentest.py` (gegen einen lokalen
+Testserver, ohne den Smuggling-Teil, noch vor den Korrekturen D1 bis D8) liefen auf früheren Fassungen; seit dem
+letzten Lauf von `test/e2e.py` kam nur die Prüfung
+über Port 443 hinzu, der Code für Empfang, Versand und IMAP ist unverändert. `test/shots.py` wurde nicht wiederholt, weil in der Prüfumgebung kein
 Chromium lief; die Zahl oben stammt von der Vorfassung. `govulncheck` ist für
 diese Fassung nicht gelaufen, weil die Schwachstellendatenbank von dort nicht erreichbar war. Wie du
 den Scan selbst ausführst, steht in der [README](README.md#schwachstellen-scan-selbst-ausführen).
@@ -228,7 +235,7 @@ Alltag und wurde dort mit `mailheim-pentest.py` und `mailheim-local-audit.sh` ge
 jeweiligen Dokumentation nachgebaut, in den Python-Tests sind beide nicht erreichbar.
 Abweichungen der echten Dienste vom Nachbau – etwa der Code, mit dem INWX eine
 abgelaufene Sitzung meldet (angenommen: 2200) – zeigen sich erst im Betrieb; deshalb zuerst
-den Verbindungstest und den Testmodus benutzen. Die Abfrage der Nameserver (`waitForTXT`)
+den Testmodus benutzen (bei INWX auch den Verbindungstest). Die Abfrage der Nameserver (`waitForTXT`)
 lief nur gegen nachgebildete Antworten, nie gegen echtes DNS.
 
 ## Zweite Durchsicht (November 2026)
@@ -277,6 +284,9 @@ dieser Fassung behoben und je durch einen Test belegt (`TestFixed…` in
   Server abbricht; sichtbar ist das nur in der Übersicht und im Protokoll. Kann die
   Weboberfläche ihre Adresse nicht belegen, läuft der Server ohne sie weiter; das steht
   nur im Protokoll (`journalctl -u mailheim`), behoben wird es in `mailheim.json`.
+- Die Prüfung über Port 443 kennt keine Namen mit Platzhalter und braucht Port 443 bei jeder
+  Verlängerung. Ist er dann von außen nicht erreichbar, scheitert sie; ab 30 Tagen vor dem
+  Ablauf wird zweimal täglich neu versucht.
 - Ein `_acme-challenge`-Name, der per CNAME auf eine andere Zone verweist, wird nicht
   unterstützt: der TXT-Eintrag wird immer unter dem Namen selbst in der INWX-Zone angelegt.
 - Domänen mit Umlauten (IDN) werden nicht unterstützt, auch nicht in Punycode-Schreibweise

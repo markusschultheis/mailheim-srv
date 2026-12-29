@@ -140,10 +140,11 @@ func startWeb(ws *webServer) *http.Server {
 		return nil
 	}
 	// Die Weboberfläche läuft immer über TLS – notfalls mit selbstsigniertem Zertifikat.
-	srv := &http.Server{Handler: http.HandlerFunc(ws.gate), TLSConfig: newTLSConfig(ws.cm.webCert), MaxHeaderBytes: 32 << 10,
+	srv := &http.Server{Handler: http.HandlerFunc(ws.gate), TLSConfig: ws.cm.alpn.wrap(newTLSConfig(ws.cm.webCert)), MaxHeaderBytes: 32 << 10,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second,
 		WriteTimeout: 60 * time.Second, IdleTimeout: 2 * time.Minute,
 		ErrorLog: log.New(handshakeFilter{log.Writer()}, "", log.LstdFlags|log.LUTC)}
+	ws.cm.alpn.attach(cfg.ListenAdmin)
 	log.Printf("weboberfläche lauscht auf https://%s", cfg.ListenAdmin)
 	if !ws.hasAdmin() {
 		ws.announceSetup()

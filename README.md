@@ -55,7 +55,8 @@ Ein einziges Go-Programm ohne fremde Bibliotheken (nur Go-Standardbibliothek, Go
   Aliase, Domänen mit DNS-Einträgen, Zertifikat, Versand und Warteschlange,
   Servereinstellungen, Protokoll, Neustart; jeder Nutzer kann dort sein Passwort und
   seine Push-Einstellungen selbst ändern
-- **Let's Encrypt** über die DNS-Prüfung beim Registrar INWX, mit automatischer Verlängerung
+- **Let's Encrypt** mit automatischer Verlängerung: über einen kurz laufenden eigenen Server auf
+  Port 443 (ohne weiteres Konto) oder über einen DNS-Eintrag beim Registrar INWX
 - **Kommandozeile** für Skripte und als Notzugang (Domänen, Nutzer, Aliase, Catch-all)
 - **Push** bei neuer Mail über ntfy, freiwillig und ab Werk aus, pro Nutzer einstellbar
 - **Konfigurationsprofil** für das iPhone (`mailheim mobileconfig`)
@@ -150,7 +151,7 @@ dieselbe Voreinstellung.
 | Nutzer | Postfächer anlegen, bearbeiten, entfernen; Passwort, Push, iPhone-Profil |
 | Aliase | Weiterleitungen und Catch-all |
 | Domänen | Domänen anlegen und entfernen, DKIM-Schlüssel erzeugen, DNS-Einträge mit den passenden Werten |
-| Zertifikat | Let's Encrypt über INWX oder eigene Zertifikatsdateien; Stand und Protokoll der Anforderung |
+| Zertifikat | Let's Encrypt (über Port 443 oder INWX) oder eigene Zertifikatsdateien; Stand und Protokoll der Anforderung |
 | Versand | Smarthost, TLS-Vorgabe, DKIM-Selektor; Warteschlange mit „jetzt erneut versuchen“ und „löschen“ |
 | Spam | Spamschutz: Schwellen, Greylisting, Sperrlisten, erlaubte und gesperrte Absender; Zähler, Lernstand, letzte Entscheidungen mit Gründen |
 | Server | Hostname, Adressen der Dienste, maximale Nachrichtengröße, zugelassene Netze |
@@ -225,35 +226,79 @@ Die Seite Domänen zeigt diese Einträge je Domäne mit den tatsächlichen Werte
 
 Zusätzlich sollte der Reverse-DNS-Eintrag (PTR) der Server-IP auf `mail.example.org` zeigen.
 
-### Zertifikat von Let's Encrypt über INWX
+### Zertifikat von Let's Encrypt
 
-Der Server weist gegenüber Let's Encrypt über einen DNS-Eintrag nach, dass ihm der Name
-gehört (DNS-01). Den Eintrag `_acme-challenge.<name>` legt er über die Schnittstelle von
-INWX selbst an und entfernt ihn wieder. **Port 80 wird nicht gebraucht**, und der Server
-muss dafür nicht aus dem Internet erreichbar sein. Voraussetzung: die Domäne des
-Hostnamens wird bei INWX verwaltet (Nameserver von INWX). Ein `_acme-challenge`-Name, der
-per CNAME in eine andere Zone verweist, und Domänen mit Umlauten (IDN) werden nicht unterstützt.
+Let's Encrypt prüft vor jeder Ausstellung, dass die Namen im Zertifikat zu diesem Server
+gehören. Dafür gibt es zwei Verfahren; gewählt wird auf der Seite Zertifikat.
 
-Auf der Seite Zertifikat eintragen:
+| | über Port 443 | über DNS bei INWX |
+|---|---|---|
+| Fachname | TLS-ALPN-01 | DNS-01 |
+| Konto beim DNS-Anbieter | nicht nötig | INWX-Zugangsdaten in `mailheim.json` |
+| Port aus dem Internet | 443 (TCP), auch bei jeder Verlängerung | keiner |
+| Namen mit Platzhalter (`*.example.org`) | nein | ja |
 
-- Betriebsart „Let's Encrypt über INWX“
-- E-Mail-Adresse für Let's Encrypt
-- Namen im Zertifikat (Voreinstellung: der Hostname des Servers)
-- INWX-Nutzername und -Passwort; ist am INWX-Konto die Zwei-Faktor-Anmeldung aktiv,
-  zusätzlich das TOTP-Geheimnis (die Zeichenfolge, die INWX beim Einrichten der
-  Zwei-Faktor-Anmeldung anzeigt)
+Neue Installationen beginnen mit Port 443. Wer Mailheim schon mit INWX benutzt, muss nichts
+ändern: ohne Umschalten bleibt es dabei. **Port 80 wird bei keinem der beiden Verfahren gebraucht.**
 
-Empfohlene Reihenfolge:
+#### Prüfung über Port 443
 
-1. Speichern, dann „Verbindung zu INWX testen“: zeigt die Zonen des Kontos oder die Fehlermeldung.
-2. **Testmodus** ankreuzen, speichern, „Zertifikat jetzt anfordern“. Der Testmodus nutzt die
+Mailheim öffnet für die Prüfung einen eigenen kleinen Server, meist für wenige Sekunden,
+und schließt ihn danach wieder. Er beantwortet nur die Anfrage von Let's Encrypt und
+liefert sonst nichts aus. Voraussetzungen:
+
+- Jeder Name im Zertifikat zeigt im DNS auf deinen Anschluss (A-Eintrag, bei IPv6 AAAA).
+- Der Router leitet Port 443 (TCP) dauerhaft an diesen Rechner weiter, denn auch die
+  Verlängerung braucht ihn. Gibt es einen AAAA-Eintrag, muss Port 443 auch über IPv6
+  erreichbar sein; Let's Encrypt versucht IPv6 zuerst.
+- Port 443 ist auf diesem Rechner frei. Außerhalb der Prüfung lauscht Mailheim dort nicht.
+
+Ist Port 443 auf diesem Rechner schon belegt, lässt sich als „Adresse des Prüfservers“ ein
+anderer Port eintragen, etwa `:8444`; der Router muss dann den äußeren Port 443 auf diesen
+Port weiterleiten. Let's Encrypt fragt immer Port 443 an. Steht ein Proxy davor, muss er die
+TLS-Verbindung unverändert durchreichen und darf den Prüfserver nicht vorab auf
+Erreichbarkeit testen, weil dieser nur während der Prüfung läuft.
+
+Liegt die Weboberfläche selbst auf Port 443, beantwortet sie die Prüfung mit. Empfohlen ist
+das nicht: Mit der Weiterleitung wäre sie aus dem Internet ansprechbar. Lass sie auf 8443.
+
+#### Prüfung über INWX
+
+Den Eintrag `_acme-challenge.<name>` legt der Server über die Schnittstelle von INWX selbst
+an und entfernt ihn wieder. Er muss dafür nicht aus dem Internet erreichbar sein.
+Voraussetzung: die Domäne des Hostnamens wird bei INWX verwaltet (Nameserver von INWX). Ein
+`_acme-challenge`-Name, der per CNAME in eine andere Zone verweist, wird nicht unterstützt.
+
+Einzutragen sind INWX-Nutzername und -Passwort; ist am INWX-Konto die Zwei-Faktor-Anmeldung
+aktiv, zusätzlich das TOTP-Geheimnis (die Zeichenfolge, die INWX beim Einrichten der
+Zwei-Faktor-Anmeldung anzeigt). „Verbindung zu INWX testen“ zeigt nach dem Speichern die
+Zonen des Kontos oder die Fehlermeldung.
+
+Die INWX-Zugangsdaten stehen im Klartext in `mailheim.json` (Rechte 0600), weil der Server
+sie für jede Verlängerung braucht. Sie erlauben Änderungen am INWX-Konto; wenn INWX für
+das Konto einen eingeschränkten Zugang nur für DNS anbietet, diesen verwenden. Nach einem
+Wechsel auf Port 443 werden sie nicht mehr gebraucht und lassen sich auf der Seite löschen.
+
+#### Zertifikat anfordern
+
+Auf der Seite Zertifikat eintragen: Betriebsart „Let's Encrypt“, E-Mail-Adresse, Namen im
+Zertifikat (Voreinstellung: der Hostname des Servers) und das Verfahren. Domänen mit
+Umlauten (IDN) werden nicht unterstützt.
+
+1. **Testmodus** ankreuzen, speichern, „Zertifikat jetzt anfordern“. Der Testmodus nutzt die
    Staging-Umgebung von Let's Encrypt mit großzügigen Grenzen; so fallen Fehler auf, ohne
    das Kontingent der echten Umgebung zu verbrauchen. Die Seite zeigt Zustand und
-   Protokoll des Laufs; die DNS-Prüfung kann einige Minuten dauern. Kann der Server die
-   Verteilung des Eintrags nicht selbst bestätigen (etwa weil der Router DNS-Anfragen
-   umleitet), steht dort eine Warnung, und er fährt nach kurzer Wartezeit fort.
-3. Testmodus abwählen, speichern, erneut anfordern.
-4. Neustart: erst danach starten die Maildienste mit dem neuen Zertifikat.
+   Protokoll des Laufs und nennt bei einem Fehler die Abhilfe. Über Port 443 dauert das
+   meist unter einer Minute, über DNS einige Minuten. Kann der Server die Verteilung des
+   DNS-Eintrags nicht selbst bestätigen (etwa weil der Router DNS-Anfragen umleitet), steht
+   dort eine Warnung, und er fährt nach kurzer Wartezeit fort.
+2. Testmodus abwählen, speichern, erneut anfordern.
+3. Neustart: erst danach starten die Maildienste mit dem neuen Zertifikat. War schon ein
+   gültiges in Gebrauch, ist kein Neustart nötig.
+
+Steht im Protokoll „ist bereits autorisiert“, hat Let's Encrypt sich eine frühere Prüfung
+gemerkt und Port 443 diesmal **nicht** geprüft. Das kommt kurz nach einem Wechsel des
+Verfahrens vor; ein Fehler am Router fiele dann erst bei einer späteren Verlängerung auf.
 
 Ein Testzertifikat ist nicht vertrauenswürdig. Es wird getrennt abgelegt und nur von der
 Weboberfläche verwendet; die Maildienste starten damit nicht.
@@ -264,10 +309,6 @@ ist. Das neue Zertifikat wird ohne Neustart geladen; war das alte beim Start sch
 abgelaufen oder unbrauchbar (die Maildienste liefen also nicht), ist danach ein Neustart nötig. Schlägt die Verlängerung
 fehl, steht der Grund auf der Seite Zertifikat und im Protokoll; die Übersicht warnt,
 wenn weniger als 15 Tage bleiben.
-
-Die INWX-Zugangsdaten stehen im Klartext in `mailheim.json` (Rechte 0600), weil der Server
-sie für jede Verlängerung braucht. Sie erlauben Änderungen am INWX-Konto; wenn INWX für
-das Konto einen eingeschränkten Zugang nur für DNS anbietet, diesen verwenden.
 
 ### Eigene Zertifikatsdateien
 
@@ -295,8 +336,8 @@ Nachrichten, die noch nicht zugestellt werden konnten, mit dem letzten Fehler.
 
 `mailheim.json` lässt sich weiterhin von Hand bearbeiten (danach Neustart). Beim Start
 wird sie geprüft; Fehler nennt der Server mit Feldname. Neue Felder: `tls_mode`
-(`acme`, `files` oder `none`), `acme` (`email`, `staging`, `names`, `inwx_user`,
-`inwx_password`, `inwx_totp_secret`) und `admin_allow` (Liste von Netzen).
+(`acme`, `files` oder `none`), `acme` (`challenge`: `tls-alpn-01` oder `dns-01`, `listen`,
+`email`, `staging`, `names`, `inwx_user`, `inwx_password`, `inwx_totp_secret`) und `admin_allow` (Liste von Netzen).
 `"listen_admin": "off"` schaltet die Oberfläche ab. Kann ein Maildienst seine Adresse
 nicht belegen, startet der Server trotzdem und zeigt den Fehler in der Übersicht. Kann die
 Weboberfläche ihre Adresse nicht belegen, laufen die Maildienste ohne sie weiter (Meldung
@@ -424,7 +465,7 @@ Sicherung: das Verzeichnis `data/` und `mailheim.json` kopieren (beide enthalten
 
 ## Tests
 
-`go test -race .` prüft ohne Netz: den ACME-Client und die INWX-Anbindung gegen
+`go test -race .` prüft ohne Netz: den ACME-Client, die Prüfung über Port 443 und die INWX-Anbindung gegen
 nachgebaute Gegenstellen, die Zertifikatsverwaltung, die Prüfung der Konfiguration, die
 Schutzhüllen aller Routen der Weboberfläche und die Korrekturen aus der zweiten
 Durchsicht (`TestFixed…`, siehe SECURITY.md). Mit Race-Detector dauert das je nach Rechner einige Minuten.

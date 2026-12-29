@@ -133,6 +133,10 @@ type tlsData struct {
 	Email      string
 	Names      string
 	Staging    bool
+	ALPN       bool   // Prüfung über Port 443, sonst DNS über INWX
+	Listen     string // eingetragene Adresse des Prüfservers (leer = Voreinstellung)
+	ListenAddr string // wirksame Adresse des Prüfservers
+	AdminOn443 bool   // die Weboberfläche liegt auf der Adresse des Prüfservers
 	INWXUser   string
 	HasINWXPw  bool
 	HasTOTP    bool
@@ -149,7 +153,8 @@ func (ws *webServer) tlsPage(c *webCtx) {
 	cfg := ws.store.Saved()
 	st := ws.cm.status()
 	d := tlsData{Mode: cfg.TLSMode, Email: cfg.ACME.Email, Names: strings.Join(cfg.acmeNames(), "\n"),
-		Staging: cfg.ACME.Staging, INWXUser: cfg.ACME.INWXUser,
+		Staging: cfg.ACME.Staging, ALPN: cfg.ACME.alpn(), Listen: cfg.ACME.Listen, ListenAddr: cfg.ACME.listenAddr(),
+		AdminOn443: cfg.ACME.alpn() && listenConflict(cfg.ListenAdmin, cfg.ACME.listenAddr()), INWXUser: cfg.ACME.INWXUser,
 		HasINWXPw: cfg.ACME.INWXPassword != "", HasTOTP: cfg.ACME.INWXTOTPSecret != "", // nur ob, nie was
 		CertFile: cfg.TLSCert, KeyFile: cfg.TLSKey, Cert: ws.certView(), MailTLS: ws.cm.mailTLS,
 		St: st, Log: strings.Join(st.Log, "\n")}
@@ -189,6 +194,13 @@ func (ws *webServer) tlsSave(c *webCtx) {
 				names = nil // Voreinstellung: folgt dem Hostnamen
 			}
 			n.ACME.Names = names
+			// Fehlen die Felder in der Anfrage, bleibt der gespeicherte Stand.
+			if v := c.form("acme_challenge"); v != "" && (v != challengeDNS || n.ACME.alpn()) {
+				n.ACME.Challenge = v // "dns-01" ohne vorherigen Wechsel: Dateien älterer Fassungen unverändert lassen
+			}
+			if _, ok := c.r.PostForm["acme_listen"]; ok {
+				n.ACME.Listen = c.form("acme_listen")
+			}
 			n.ACME.INWXUser = c.form("inwx_user")
 			c.secretField(&n.ACME.INWXPassword, "inwx_password", "inwx_password_clear")
 			totp := strings.ReplaceAll(c.form("inwx_totp"), " ", "")
@@ -470,7 +482,13 @@ func (ws *webServer) serverSave(c *webCtx) {
 				if err := n.validateSettings(); err != nil {
 					return err
 				}
-				return unbindable(n, ws.cfg)
+				if err := unbindable(n, ws.cfg); err != nil {
+					if ws.cm.status().Running { // der Prüfserver kann die Adresse gerade selbst belegen
+						return errors.New("gerade läuft eine Zertifikatsanforderung, die Adressen lassen sich nicht prüfen – danach erneut speichern")
+					}
+					return err
+				}
+				return nil
 			})
 		}
 	}
@@ -494,8 +512,8 @@ func (ws *webServer) restartDo(c *webCtx) {
 		c.done("/restart", "", err)
 		return
 	}
-	// Während einer Zertifikatsanforderung nicht neu starten: die TXT-Einträge
-	// bei INWX blieben stehen, und die Zertifikatsdateien könnten halb geschrieben sein.
+	// Während einer Zertifikatsanforderung nicht neu starten: die Prüfung bräche ab,
+	// TXT-Einträge bei INWX blieben stehen, und die Zertifikatsdateien könnten halb geschrieben sein.
 	if ws.cm.status().Running {
 		c.done("/restart", "", errString("Zertifikatsanforderung läuft noch – bitte warten, bis sie beendet ist (Seite Zertifikat), und dann neu starten"))
 		return

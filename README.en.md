@@ -55,7 +55,8 @@ One single Go program without third-party libraries (Go standard library only, G
 - **Web interface** for the whole setup and operation: first setup, users, aliases, domains
   with their DNS records, certificate, sending and queue, server settings, log, restart; every
   user can change their own password and push settings there
-- **Let's Encrypt** through the DNS check at the registrar INWX, with automatic renewal
+- **Let's Encrypt** with automatic renewal: through a short-lived server of its own on port 443
+  (no further account needed) or through a DNS record at the registrar INWX
 - **Command line** for scripts and as emergency access (domains, users, aliases, catch-all)
 - **Push** for new mail through ntfy, optional and off by default, set per user
 - **Configuration profile** for the iPhone (`mailheim mobileconfig`)
@@ -146,7 +147,7 @@ for `listen_admin`; if `admin_allow` is missing there, the same default applies.
 | Nutzer (users) | create, edit and remove mailboxes; password, push, iPhone profile |
 | Aliase (aliases) | forwarding and catch-all |
 | Domänen (domains) | add and remove domains, create DKIM keys, DNS records with the right values |
-| Zertifikat (certificate) | Let's Encrypt through INWX or your own certificate files; state and log of the request |
+| Zertifikat (certificate) | Let's Encrypt (through port 443 or INWX) or your own certificate files; state and log of the request |
 | Versand (sending) | smarthost, TLS policy, DKIM selector; queue with "retry now" and "delete" |
 | Spam | spam protection: thresholds, greylisting, block lists, allowed and blocked senders; counters, learning state, latest decisions with reasons |
 | Server | host name, addresses of the services, maximum message size, allowed networks |
@@ -220,35 +221,78 @@ The page Domänen shows these records for each domain with the actual values.
 
 The reverse DNS record (PTR) of the server's IP address should also point to `mail.example.org`.
 
-### Let's Encrypt certificate through INWX
+### Let's Encrypt certificate
 
-The server proves to Let's Encrypt through a DNS record that it owns the name (DNS-01). It
-creates the record `_acme-challenge.<name>` itself through the INWX interface and removes it
-again. **Port 80 is not needed**, and the server does not have to be reachable from the
-internet for this. Requirement: the domain of the host name is managed at INWX (INWX name
-servers). An `_acme-challenge` name that points to another zone by CNAME, and domains with
-special characters (IDN), are not supported.
+Before every certificate, Let's Encrypt checks that the names in it belong to this server.
+There are two ways; you choose one on the page Zertifikat.
 
-Enter on the page Zertifikat:
+| | through port 443 | through DNS at INWX |
+|---|---|---|
+| Technical name | TLS-ALPN-01 | DNS-01 |
+| Account at the DNS provider | not needed | INWX credentials in `mailheim.json` |
+| Port open to the internet | 443 (TCP), for every renewal too | none |
+| Wildcard names (`*.example.org`) | no | yes |
 
-- mode "Let's Encrypt über INWX"
-- mail address for Let's Encrypt
-- names in the certificate (default: the host name of the server)
-- INWX user name and password; if two-factor sign-in is active on the INWX account, also the
-  TOTP secret (the string that INWX shows when you set up two-factor sign-in)
+New installations start with port 443. If you already use Mailheim with INWX, you do not have
+to change anything: it stays that way until you switch. **Neither way needs port 80.**
 
-Recommended order:
+#### Check through port 443
 
-1. Save, then "Verbindung zu INWX testen" (test the connection): shows the zones of the
-   account or the error message.
-2. Tick **Testmodus** (test mode), save, then "Zertifikat jetzt anfordern" (request the
+For the check, Mailheim opens a small server of its own, usually for a few seconds, and closes
+it again. It answers only the request from Let's Encrypt and serves nothing else. Requirements:
+
+- Every name in the certificate points to your connection in DNS (A record, AAAA for IPv6).
+- The router permanently forwards port 443 (TCP) to this machine, because renewals need it
+  too. If there is an AAAA record, port 443 must also be reachable over IPv6; Let's Encrypt
+  tries IPv6 first.
+- Port 443 is free on this machine. Outside the check, Mailheim does not listen there.
+
+If port 443 is already taken on this machine, enter another port as "Adresse des Prüfservers"
+(address of the check server), for example `:8444`. The router must then forward the outer
+port 443 to that port. Let's Encrypt always asks on port 443. A proxy in front has to pass the
+TLS connection through unchanged and must not run health checks against the check server,
+because it runs only during the check.
+
+If the web interface itself is on port 443, it answers the check as well. This is not
+recommended: with the forwarding, it could be reached from the internet. Leave it on 8443.
+
+#### Check through INWX
+
+The server creates the record `_acme-challenge.<name>` itself through the INWX interface and
+removes it again. It does not have to be reachable from the internet for this. Requirement:
+the domain of the host name is managed at INWX (INWX name servers). An `_acme-challenge` name
+that points to another zone by CNAME is not supported.
+
+Enter the INWX user name and password; if two-factor sign-in is active on the INWX account,
+also the TOTP secret (the string that INWX shows when you set up two-factor sign-in). After
+saving, "Verbindung zu INWX testen" (test the connection) shows the zones of the account or
+the error message.
+
+The INWX credentials are stored in plain text in `mailheim.json` (permissions 0600), because
+the server needs them for every renewal. They allow changes to the INWX account. If INWX offers
+restricted access for DNS only for the account, use that. After a switch to port 443 they are
+no longer needed, and you can delete them on the page.
+
+#### Requesting the certificate
+
+Enter on the page Zertifikat: mode "Let's Encrypt", mail address, names in the certificate
+(default: the host name of the server) and the way of checking. Domains with special
+characters (IDN) are not supported.
+
+1. Tick **Testmodus** (test mode), save, then "Zertifikat jetzt anfordern" (request the
    certificate now). Test mode uses the staging environment of Let's Encrypt with generous
    limits, so mistakes show up without using the quota of the real environment. The page
-   shows the state and the log of the run. The DNS check can take several minutes. If the
-   server cannot confirm the record itself (for example because the router redirects DNS
-   queries), the page shows a warning and the server continues after a short wait.
-3. Untick test mode, save, and request again.
-4. Restart: only then do the mail services start with the new certificate.
+   shows the state and the log of the run and, after an error, what to do. Through port 443
+   this usually takes less than a minute, through DNS several minutes. If the server cannot
+   confirm the DNS record itself (for example because the router redirects DNS queries), the
+   page shows a warning and the server continues after a short wait.
+2. Untick test mode, save, and request again.
+3. Restart: only then do the mail services start with the new certificate. If a valid one was
+   already in use, no restart is needed.
+
+If the log says "ist bereits autorisiert" (already authorized), Let's Encrypt remembered an
+earlier check and did **not** check port 443 this time. This happens shortly after switching
+the way of checking; a mistake at the router would then show up only at a later renewal.
 
 A test certificate is not trusted. It is stored separately and used only by the web interface;
 the mail services do not start with it.
@@ -259,10 +303,6 @@ certificate is loaded without a restart. If the old one had already expired or w
 the start (so the mail services were not running), a restart is needed afterwards. If the
 renewal fails, the reason is on the page Zertifikat and in the log. The overview warns when
 fewer than 15 days are left.
-
-The INWX credentials are stored in plain text in `mailheim.json` (permissions 0600), because
-the server needs them for every renewal. They allow changes to the INWX account. If INWX offers
-restricted access for DNS only for the account, use that.
 
 ### Your own certificate files
 
@@ -288,7 +328,7 @@ The same page shows the queue: messages that could not be delivered yet, with th
 
 You can also edit `mailheim.json` by hand (restart afterwards). It is checked at the start, and
 errors name the field. Among the fields are `tls_mode` (`acme`, `files` or `none`), `acme`
-(`email`, `staging`, `names`, `inwx_user`, `inwx_password`, `inwx_totp_secret`) and
+(`challenge`: `tls-alpn-01` or `dns-01`, `listen`, `email`, `staging`, `names`, `inwx_user`, `inwx_password`, `inwx_totp_secret`) and
 `admin_allow` (list of networks). `"listen_admin": "off"` turns the web interface off. If a mail
 service cannot use its address, the server starts anyway and shows the error in the overview.
 If the web interface cannot use its address, the mail services keep running without it (message
@@ -415,7 +455,7 @@ Backup: copy the directory `data/` and `mailheim.json` (both contain secrets).
 
 ## Tests
 
-`go test -race .` checks without a network: the ACME client and the INWX connection against
+`go test -race .` checks without a network: the ACME client, the check through port 443 and the INWX connection against
 simulated counterparts, certificate management, the configuration check, the protection of all
 routes of the web interface, and the corrections from the second review (`TestFixed…`, see
 SECURITY.md). With the race detector it takes a few minutes, depending on the machine.

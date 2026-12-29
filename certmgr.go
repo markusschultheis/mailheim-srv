@@ -27,7 +27,8 @@ import (
 
 // Zertifikatsverwaltung: wählt das Zertifikat passend zur Betriebsart, erzeugt
 // bei Bedarf ein selbstsigniertes (nur für die Weboberfläche) und holt bzw.
-// verlängert Zertifikate von Let's Encrypt über die DNS-Prüfung bei INWX.
+// verlängert Zertifikate von Let's Encrypt – mit Prüfung über Port 443 (alpn.go)
+// oder über einen DNS-Eintrag bei INWX.
 
 const (
 	renewBefore   = 30 * 24 * time.Hour // verlängern, sobald weniger als 30 Tage bleiben
@@ -173,8 +174,9 @@ type certManager struct {
 	primary *certLoader // Zertifikat der laufenden Betriebsart; nil bei "none"
 	staging *certLoader // Testzertifikat von Let's Encrypt (nur Weboberfläche)
 	self    *tls.Certificate
-	mailTLS bool   // beim Start lag ein vertrauenswürdiges Zertifikat vor
-	mailWhy string // Grund, warum ein vorhandenes Zertifikat nicht für die Maildienste taugt (leer = keiner)
+	mailTLS bool     // beim Start lag ein vertrauenswürdiges Zertifikat vor
+	mailWhy string   // Grund, warum ein vorhandenes Zertifikat nicht für die Maildienste taugt (leer = keiner)
+	alpn    alpnHook // beantwortet Prüfungen über eigene TLS-Dienste auf Port 443
 	mu      sync.Mutex
 	st      certStatus
 }
@@ -360,6 +362,8 @@ func acmeCreds(cfg *Config) error {
 	switch {
 	case cfg.ACME.Email == "":
 		return errors.New("die E-Mail-Adresse für Let's Encrypt fehlt")
+	case cfg.ACME.alpn():
+		return nil // braucht keine Zugangsdaten
 	case cfg.ACME.INWXUser == "" || cfg.ACME.INWXPassword == "":
 		return errors.New("die INWX-Zugangsdaten fehlen")
 	}
@@ -425,20 +429,13 @@ func closeProvider(p *INWXProvider) {
 	_ = p.Close(ctx)
 }
 
-func (m *certManager) obtain(ctx context.Context, cfg *Config, staging bool) (*x509.Certificate, error) {
-	env, dir := "prod", leProduction
-	if staging {
-		env, dir = "staging", leStaging
-	}
-	names := cfg.acmeNames()
-	m.logf(cfg, "fordere Zertifikat an für %s (%s)", strings.Join(names, ", "), env)
-	p := provider(cfg)
-	defer closeProvider(p) // eine Anmeldung bei INWX für den ganzen Lauf; hier endet sie auf jedem Weg
+// propagation wartet nach dem Setzen eines TXT-Eintrags, bis er im DNS sichtbar ist.
+func (m *certManager) propagation(cfg *Config) func(ctx context.Context, fqdn, value string) error {
 	// Lässt sich die Verteilung im DNS von hier aus nicht bestätigen (Nameserver
 	// nicht erreichbar, DNS im lokalen Netz umgeleitet), scheitert der Lauf nicht
 	// daran: die Zertifizierungsstelle prüft selbst und entscheidet.
 	unconfirmed := false
-	propagation := func(ctx context.Context, fqdn, value string) error {
+	return func(ctx context.Context, fqdn, value string) error {
 		if unconfirmed {
 			return ctx.Err() // schon gewartet; alle Einträge wurden vor dem ersten Warten gesetzt
 		}
@@ -451,15 +448,32 @@ func (m *certManager) obtain(ctx context.Context, cfg *Config, staging bool) (*x
 			err, propagationExtraWait)
 		return acmeSleep(ctx, propagationExtraWait)
 	}
-	certPEM, keyPEM, err := obtainCert(ctx, ACMEOptions{
+}
+
+func (m *certManager) obtain(ctx context.Context, cfg *Config, staging bool) (*x509.Certificate, error) {
+	env, dir := "prod", leProduction
+	if staging {
+		env, dir = "staging", leStaging
+	}
+	names := cfg.acmeNames()
+	m.logf(cfg, "fordere Zertifikat an für %s (%s)", strings.Join(names, ", "), env)
+	logf := func(format string, a ...any) { m.logf(cfg, format, a...) }
+	o := ACMEOptions{
 		DirectoryURL:   dir,
 		Email:          cfg.ACME.Email,
 		Domains:        names,
 		AccountKeyPath: cfg.path("tls", "acme-account-"+env+".pem"),
-		DNS:            p,
-		Propagation:    propagation,
-		Logf:           func(format string, a ...any) { m.logf(cfg, format, a...) },
-	})
+		Logf:           logf,
+	}
+	if cfg.ACME.alpn() {
+		o.TLSALPN = newALPNServer(cfg.ACME.listenAddr(), &m.alpn, logf)
+		defer o.TLSALPN.Close()
+	} else {
+		p := provider(cfg)
+		defer closeProvider(p) // eine Anmeldung bei INWX für den ganzen Lauf; hier endet sie auf jedem Weg
+		o.DNS, o.Propagation = p, m.propagation(cfg)
+	}
+	certPEM, keyPEM, err := obtainCert(ctx, o)
 	if err != nil {
 		return nil, err
 	}

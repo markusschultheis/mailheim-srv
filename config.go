@@ -24,9 +24,16 @@ type Smarthost struct {
 	Password string `json:"password,omitempty"`
 }
 
-// ACMEConfig beschreibt den Bezug eines Zertifikats von Let's Encrypt über
-// die DNS-Prüfung (DNS-01) beim Registrar INWX.
+// Prüfverfahren, mit denen Let's Encrypt die Namen im Zertifikat prüft.
+const (
+	challengeALPN = "tls-alpn-01" // eigener kleiner Server auf Port 443, nur während der Prüfung
+	challengeDNS  = "dns-01"      // TXT-Eintrag über das Konto beim Registrar INWX
+)
+
+// ACMEConfig beschreibt den Bezug eines Zertifikats von Let's Encrypt.
 type ACMEConfig struct {
+	Challenge      string   `json:"challenge,omitempty"` // tls-alpn-01 | dns-01; leer = dns-01 (Dateien älterer Fassungen)
+	Listen         string   `json:"listen,omitempty"`    // Lauschadresse des Prüfservers bei tls-alpn-01; leer = ":443"
 	Email          string   `json:"email,omitempty"`
 	Staging        bool     `json:"staging,omitempty"` // Testmodus: Zertifikate der Staging-Umgebung, nicht vertrauenswürdig
 	Names          []string `json:"names,omitempty"`   // leer = nur der Hostname
@@ -79,11 +86,12 @@ func defaultConfig() *Config {
 
 // newConfig liefert die Voreinstellungen für eine neu angelegte Konfiguration:
 // Weboberfläche im lokalen Netz erreichbar (durch admin_allow begrenzt),
-// Zertifikat über Let's Encrypt.
+// Zertifikat über Let's Encrypt mit Prüfung über Port 443.
 func newConfig(file, dataDir string) *Config {
 	c := defaultConfig()
 	c.ListenAdmin = ":8443"
 	c.TLSMode = "acme"
+	c.ACME.Challenge = challengeALPN
 	c.AdminAllow = defaultAdminAllow()
 	c.DataDir = dataDir
 	c.file = file
@@ -148,6 +156,13 @@ func (c *Config) acmeNames() []string {
 	}
 	return []string{c.Hostname}
 }
+
+// alpn meldet, ob über Port 443 geprüft wird. Konfigurationen, die das Verfahren
+// nicht nennen, stammen aus Fassungen, die nur INWX kannten, und bleiben dabei.
+func (a *ACMEConfig) alpn() bool { return a.Challenge == challengeALPN }
+
+// listenAddr liefert die Lauschadresse des Prüfservers.
+func (a *ACMEConfig) listenAddr() string { return cmpOr(a.Listen, alpnDefaultListen) }
 
 // clone liefert eine unabhängige Kopie. Die laufende Konfiguration wird nie
 // verändert; Änderungen entstehen immer an einer Kopie.
@@ -393,6 +408,34 @@ func (c *Config) validateSettings() error {
 	for _, n := range a.Names {
 		if base := strings.TrimPrefix(n, "*."); !domainRx.MatchString(base) || len(n) > 253 {
 			bad("Let's Encrypt: %q ist kein gültiger DNS-Name", n)
+		}
+	}
+	switch a.Challenge {
+	case "", challengeDNS:
+	case challengeALPN:
+		for _, n := range a.Names {
+			if strings.HasPrefix(n, "*.") {
+				bad("Let's Encrypt: %q – Namen mit Platzhalter gibt es nur mit der Prüfung über DNS (INWX), nicht über Port 443", n)
+			}
+		}
+	default:
+		bad("acme.challenge muss tls-alpn-01 oder dns-01 sein")
+	}
+	if a.Listen == "off" {
+		bad("Let's Encrypt: die Adresse des Prüfservers lässt sich nicht abschalten")
+	} else if err := checkListen("Prüfserver für Let's Encrypt", a.Listen); err != nil {
+		errs = append(errs, err)
+	} else if c.TLSMode == "acme" && a.alpn() {
+		// Die Weboberfläche darf auf derselben Adresse liegen, sie beantwortet die Prüfung dann mit.
+		for _, l := range ls {
+			if checkListen(l[0], l[1]) != nil || !listenConflict(l[1], a.listenAddr()) {
+				continue
+			}
+			if l[1] != c.ListenAdmin {
+				bad("%s und der Prüfserver für Let's Encrypt würden dieselbe Adresse belegen (%s und %s)", l[0], l[1], a.listenAddr())
+			} else if loopbackAddr(l[1]) && !loopbackAddr(a.listenAddr()) {
+				bad("Die Weboberfläche belegt %s, ist dort aber nur von diesem Rechner aus erreichbar; Let's Encrypt kann sie nicht prüfen. Für die Weboberfläche einen anderen Port wählen, z. B. 127.0.0.1:8443", l[1])
+			}
 		}
 	}
 	for _, s := range []string{a.INWXUser, a.INWXPassword, a.INWXTOTPSecret} {

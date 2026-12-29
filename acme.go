@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -43,11 +44,12 @@ const (
 )
 
 type ACMEOptions struct {
-	DirectoryURL   string   // leProduction oder leStaging
-	Email          string   // Kontakt für das ACME-Konto (darf leer sein)
-	Domains        []string // DNS-Namen für das Zertifikat; "*.example.org" ist erlaubt
-	AccountKeyPath string   // PEM-Datei des Kontoschlüssels; wird erzeugt, falls sie fehlt (Rechte 0600)
-	DNS            DNSProvider
+	DirectoryURL   string      // leProduction oder leStaging
+	Email          string      // Kontakt für das ACME-Konto (darf leer sein)
+	Domains        []string    // DNS-Namen für das Zertifikat; "*.example.org" ist erlaubt
+	AccountKeyPath string      // PEM-Datei des Kontoschlüssels; wird erzeugt, falls sie fehlt (Rechte 0600)
+	DNS            DNSProvider // Prüfung über DNS-01; genau eines von DNS und TLSALPN angeben
+	TLSALPN        *alpnServer // Prüfung über TLS-ALPN-01 (Port 443); keine Platzhalternamen
 	// Propagation wird nach Present und vor der Meldung an den ACME-Server aufgerufen
 	// und soll warten, bis der TXT-Eintrag öffentlich sichtbar ist. nil = 30 s warten.
 	Propagation func(ctx context.Context, fqdn, value string) error
@@ -190,7 +192,16 @@ func acmeCheckOptions(o *ACMEOptions) ([]string, error) {
 	if o.AccountKeyPath == "" {
 		return nil, errors.New("Pfad des ACME-Kontoschlüssels fehlt")
 	}
-	if o.DNS == nil {
+	switch {
+	case o.DNS != nil && o.TLSALPN != nil:
+		return nil, errors.New("nur ein Prüfverfahren angeben (DNS-01 oder TLS-ALPN-01)")
+	case o.TLSALPN != nil:
+		for _, d := range domains {
+			if strings.HasPrefix(d, "*.") {
+				return nil, fmt.Errorf("%s: Platzhalternamen sind über Port 443 (TLS-ALPN-01) nicht möglich, nur über DNS-01", d)
+			}
+		}
+	case o.DNS == nil:
 		return nil, errors.New("kein DNS-Anbieter für die DNS-01-Prüfung angegeben")
 	}
 	return domains, nil
@@ -276,9 +287,15 @@ func acmeThumbprint(pub *ecdsa.PublicKey) string {
 	return acmeB64(sum[:])
 }
 
+// acmeKeyAuthDigest liefert SHA-256 über die Schlüsselautorisierung zu einem
+// Challenge-Token (RFC 8555, 8.1). DNS-01 und TLS-ALPN-01 weisen diesen Wert vor.
+func acmeKeyAuthDigest(token string, pub *ecdsa.PublicKey) [32]byte {
+	return sha256.Sum256([]byte(token + "." + acmeThumbprint(pub)))
+}
+
 // acmeDNS01Value liefert den TXT-Wert zu einem Challenge-Token (RFC 8555, 8.4).
 func acmeDNS01Value(token string, pub *ecdsa.PublicKey) string {
-	sum := sha256.Sum256([]byte(token + "." + acmeThumbprint(pub)))
+	sum := acmeKeyAuthDigest(token, pub)
 	return acmeB64(sum[:])
 }
 
@@ -561,6 +578,16 @@ func (a *acmeAuthz) failure() error {
 	return fmt.Errorf("Domainprüfung für %s fehlgeschlagen: Status %s", name, acmeClean(a.Status))
 }
 
+// problem liefert Fehlertyp und Erklärung, die die Zertifizierungsstelle zur Prüfung nennt.
+func (a *acmeAuthz) problem() (typ, detail string) {
+	for _, ch := range a.Challenges {
+		if ch.Error != nil {
+			return ch.Error.Type, ch.Error.Detail
+		}
+	}
+	return "", ""
+}
+
 type acmeRecord struct{ fqdn, value string }
 
 type acmePending struct {
@@ -670,6 +697,13 @@ func (c *acmeClient) obtain(ctx context.Context, o *ACMEOptions, domains []strin
 		}()
 	}
 
+	// Der Prüfserver für TLS-ALPN-01 wird auf jedem Weg wieder geschlossen.
+	chalType := "dns-01"
+	if o.TLSALPN != nil {
+		chalType = "tls-alpn-01"
+		defer o.TLSALPN.Close()
+	}
+
 	// TXT-Einträge werden in jedem Fall wieder entfernt – auch bei Fehlern und
 	// bei bereits abgelaufenem ctx (dann mit eigener, kurzer Frist).
 	var presented []acmeRecord
@@ -686,7 +720,7 @@ func (c *acmeClient) obtain(ctx context.Context, o *ACMEOptions, domains []strin
 		}
 	}()
 
-	// Autorisierungen holen und alle TXT-Einträge setzen, bevor geprüft wird
+	// Autorisierungen holen und alle Antworten hinterlegen, bevor geprüft wird
 	// (Wildcard und Basisdomain teilen sich denselben Namen mit zwei Werten).
 	var pending []acmePending
 	for _, au := range order.Authorizations {
@@ -702,7 +736,8 @@ func (c *acmeClient) obtain(ctx context.Context, o *ACMEOptions, domains []strin
 		}
 		switch az.Status {
 		case "valid":
-			c.log("%s ist bereits autorisiert", az.Identifier.Value)
+			// Die Zertifizierungsstelle merkt sich eine bestandene Prüfung eine Zeit lang.
+			c.log("%s ist bereits autorisiert, es findet keine neue Prüfung statt", az.Identifier.Value)
 			continue
 		case "pending":
 		default:
@@ -710,19 +745,26 @@ func (c *acmeClient) obtain(ctx context.Context, o *ACMEOptions, domains []strin
 		}
 		var ch *acmeChallenge
 		for i := range az.Challenges {
-			if az.Challenges[i].Type == "dns-01" {
+			if az.Challenges[i].Type == chalType {
 				ch = &az.Challenges[i]
 				break
 			}
 		}
 		if ch == nil {
-			return nil, nil, fmt.Errorf("ACME-Server bietet für %s keine DNS-01-Prüfung an", az.Identifier.Value)
+			return nil, nil, fmt.Errorf("ACME-Server bietet für %s keine %s-Prüfung an", az.Identifier.Value, strings.ToUpper(chalType))
 		}
 		if ch.Token == "" || !acmeNonceRe.MatchString(ch.Token) {
 			return nil, nil, fmt.Errorf("ungültiges Challenge-Token für %s", az.Identifier.Value)
 		}
 		if err := acmeCheckURL(ch.URL); err != nil {
 			return nil, nil, err
+		}
+		if o.TLSALPN != nil {
+			if err := o.TLSALPN.Present(az.Identifier.Value, acmeKeyAuthDigest(ch.Token, &c.key.PublicKey)); err != nil {
+				return nil, nil, fmt.Errorf("Prüfzertifikat für %s: %w", az.Identifier.Value, err)
+			}
+			pending = append(pending, acmePending{au, ch.URL, acmeRecord{fqdn: az.Identifier.Value}})
+			continue
 		}
 		rec := acmeRecord{"_acme-challenge." + az.Identifier.Value, acmeDNS01Value(ch.Token, &c.key.PublicKey)}
 		c.log("setze TXT-Eintrag %s", rec.fqdn)
@@ -735,8 +777,16 @@ func (c *acmeClient) obtain(ctx context.Context, o *ACMEOptions, domains []strin
 		pending = append(pending, acmePending{au, ch.URL, rec})
 	}
 
-	// Auf Sichtbarkeit im DNS warten
+	// Prüfserver öffnen bzw. auf Sichtbarkeit im DNS warten
+	if o.TLSALPN != nil && len(pending) > 0 {
+		if err := o.TLSALPN.Open(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
 	for i, p := range pending {
+		if o.TLSALPN != nil {
+			break
+		}
 		if o.Propagation != nil {
 			err = o.Propagation(ctx, p.rec.fqdn, p.rec.value)
 		} else if i == 0 {
@@ -754,7 +804,12 @@ func (c *acmeClient) obtain(ctx context.Context, o *ACMEOptions, domains []strin
 			return nil, nil, fmt.Errorf("Prüfung für %s anstoßen: %w", p.rec.fqdn, err)
 		}
 	}
+	// Alle Namen bis zum Ergebnis abwarten, auch wenn einer scheitert: sonst schlösse der
+	// Prüfserver, während die übrigen noch geprüft werden, und auch sie schlügen fehl.
+	var failed []string
+	var firstErr error
 	for _, p := range pending {
+		ok := false
 		err = c.poll(ctx, p.authzURL, "die Domainprüfung "+p.rec.fqdn, func(body []byte) (bool, error) {
 			var az acmeAuthz
 			if err := json.Unmarshal(body, &az); err != nil {
@@ -762,16 +817,38 @@ func (c *acmeClient) obtain(ctx context.Context, o *ACMEOptions, domains []strin
 			}
 			switch az.Status {
 			case "valid":
+				ok = true
 				return true, nil
 			case "pending", "processing":
 				return false, nil
 			}
-			return false, az.failure()
+			err := az.failure()
+			if o.TLSALPN != nil {
+				typ, detail := az.problem()
+				if hint := alpnHint(typ, detail, p.rec.fqdn, o.TLSALPN.addr, o.TLSALPN.Seen(p.rec.fqdn)); hint != "" {
+					err = fmt.Errorf("%s. (%w)", hint, err)
+				}
+			}
+			failed = append(failed, err.Error())
+			firstErr = cmp.Or(firstErr, err)
+			return true, nil
 		})
 		if err != nil {
 			return nil, nil, err
 		}
-		c.log("Domainprüfung %s bestanden", p.rec.fqdn)
+		if ok {
+			c.log("Domainprüfung %s bestanden", p.rec.fqdn)
+		}
+	}
+	switch len(failed) {
+	case 0:
+	case 1:
+		return nil, nil, firstErr
+	default:
+		return nil, nil, fmt.Errorf("%d von %d Namen nicht bestanden: %s", len(failed), len(pending), strings.Join(failed, "; "))
+	}
+	if o.TLSALPN != nil {
+		o.TLSALPN.Close() // wird ab hier nicht mehr gebraucht
 	}
 
 	// Bestellung muss "ready" sein, dann CSR einreichen

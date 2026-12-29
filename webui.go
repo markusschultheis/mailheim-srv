@@ -194,25 +194,36 @@ Mailprogramme erhalten es nie.</p>{{end}}
 für {{range $i, $n := $d.St.LastNames}}{{if $i}}, {{end}}{{$n}}{{end}}, gültig bis {{$d.St.LastExpiry.UTC.Format "02.01.2006"}}</dd></div>{{end}}
 </dl>
 {{if $d.Log}}<pre class="log">{{$d.Log}}</pre>{{end}}
-{{if $d.St.Running}}<p class="muted small">Diese Seite lädt sich alle 5 Sekunden neu. Die DNS-Prüfung kann einige Minuten dauern.</p>{{end}}
+{{if $d.St.Running}}<p class="muted small">Diese Seite lädt sich alle 5 Sekunden neu. {{if $d.ALPN}}Die Prüfung dauert meist unter einer Minute.{{else}}Die DNS-Prüfung kann einige Minuten dauern.{{end}}</p>{{end}}
 <div class="actions">
-<form method="post" action="/tls/inwx-test"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="second">Verbindung zu INWX testen</button></form>
-<form method="post" action="/tls/obtain"><input type="hidden" name="csrf" value="{{$csrf}}"><button{{if $d.St.Running}} disabled{{end}}>Zertifikat jetzt anfordern</button></form>
+{{if not $d.ALPN}}<form method="post" action="/tls/inwx-test"><input type="hidden" name="csrf" value="{{$csrf}}"><button class="second">Verbindung zu INWX testen</button></form>
+{{end}}<form method="post" action="/tls/obtain"><input type="hidden" name="csrf" value="{{$csrf}}"><button{{if $d.St.Running}} disabled{{end}}>Zertifikat jetzt anfordern</button></form>
 </div>
-<p class="muted small">Beide Aktionen verwenden die gespeicherten Einstellungen. Verlängert wird automatisch, sobald weniger als 30 Tage Gültigkeit bleiben.</p>
+{{if $d.ALPN}}<p class="muted small">Während der Prüfung muss Port 443 (TCP) dieses Anschlusses aus dem Internet auf {{$d.ListenAddr}} dieses Rechners zeigen, auch bei jeder Verlängerung.</p>{{end}}
+{{if $d.AdminOn443}}<p class="note">Diese Weboberfläche lauscht selbst auf Port 443. Leitet der Router ihn weiter, ist sie aus dem Internet ansprechbar; dann schützt sie nur noch die Liste der erlaubten Netze. Besser unter „Server“ einen anderen Port wählen, z. B. :8443.</p>{{end}}
+<p class="muted small">Verwendet werden immer die gespeicherten Einstellungen. Verlängert wird automatisch, sobald weniger als 30 Tage Gültigkeit bleiben.</p>
 </section>{{end}}
 
 <section><h2>Einstellungen</h2>
 <form method="post" action="/tls/save" class="stack"><input type="hidden" name="csrf" value="{{$csrf}}">
 <fieldset><legend>Betriebsart</legend>
-<label class="check"><input type="radio" name="tls_mode" value="acme"{{if eq $d.Mode "acme"}} checked{{end}}>Let's Encrypt über INWX (DNS-Prüfung, Port 80 wird nicht gebraucht)</label>
+<label class="check"><input type="radio" name="tls_mode" value="acme"{{if eq $d.Mode "acme"}} checked{{end}}>Let's Encrypt (kostenlos, wird automatisch verlängert)</label>
 <label class="check"><input type="radio" name="tls_mode" value="files"{{if eq $d.Mode "files"}} checked{{end}}>eigene Zertifikatsdateien</label>
 {{if eq $d.Mode "none"}}<label class="check"><input type="radio" name="tls_mode" value="none" checked>kein Zertifikat (nur Testbetrieb)</label>{{end}}
 </fieldset>
-<fieldset><legend>Let's Encrypt über INWX</legend>
+<fieldset><legend>Let's Encrypt</legend>
 <label>E-Mail-Adresse für Let's Encrypt (Hinweise zum Ablauf)<input type="email" name="acme_email" value="{{$d.Email}}" maxlength="254"></label>
 <label>Namen im Zertifikat, einer je Zeile<textarea name="acme_names" rows="3" autocapitalize="none" spellcheck="false">{{$d.Names}}</textarea></label>
 <label class="check"><input type="checkbox" name="acme_staging" value="1"{{if $d.Staging}} checked{{end}}>Testmodus (Staging-Umgebung; Zertifikat ist nicht vertrauenswürdig, Maildienste starten damit nicht)</label>
+<p>So prüft Let's Encrypt, dass die Namen zu diesem Server gehören:</p>
+<label class="check"><input type="radio" name="acme_challenge" value="tls-alpn-01"{{if $d.ALPN}} checked{{end}}>über Port 443: mailheim öffnet dafür kurz einen eigenen Server (kein Konto beim DNS-Anbieter nötig)</label>
+<label class="check"><input type="radio" name="acme_challenge" value="dns-01"{{if not $d.ALPN}} checked{{end}}>über einen DNS-Eintrag bei INWX (kein offener Port nötig, auch für Namen mit Platzhalter)</label>
+</fieldset>
+<fieldset><legend>Nur für die Prüfung über Port 443</legend>
+<label>Adresse des Prüfservers auf diesem Rechner (leer = :443)<input name="acme_listen" value="{{$d.Listen}}" placeholder=":443" maxlength="100" autocapitalize="none" spellcheck="false"></label>
+<p class="muted small">Let's Encrypt fragt immer Port 443 an. Eine andere Adresse nur eintragen, wenn der Router Port 443 von außen auf einen anderen Port dieses Rechners weiterleitet. Jeder Name im Zertifikat muss im DNS auf diesen Anschluss zeigen; Namen mit Platzhalter (*.example.org) sind so nicht möglich.</p>
+</fieldset>
+<fieldset><legend>Nur für die Prüfung über INWX</legend>
 <label>INWX-Nutzername<input name="inwx_user" value="{{$d.INWXUser}}" maxlength="256" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
 <label>INWX-Passwort{{if $d.HasINWXPw}} (gespeichert – leer lassen zum Behalten){{end}}
 <input type="password" name="inwx_password" autocomplete="new-password" maxlength="256"></label>
